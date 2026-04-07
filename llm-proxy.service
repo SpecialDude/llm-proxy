@@ -1,0 +1,68 @@
+# llm-proxy.service
+#
+# Systemd unit file — defines the proxy as a managed system service.
+#
+# Why systemd instead of running uvicorn manually in a tmux/screen session?
+#   - Auto-restart: if the process crashes, systemd brings it back immediately.
+#   - Boot persistence: starts automatically after a server reboot.
+#   - Log management: stdout/stderr go to journald, queryable with `journalctl`.
+#   - Resource limits: we can cap CPU/memory to prevent runaway processes.
+#   - Clean shutdown: SIGTERM is sent first, then SIGKILL after 30s — guarding
+#     against mid-request data corruption.
+#
+# Install:
+#   sudo cp llm-proxy.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now llm-proxy
+#
+# Commands:
+#   sudo systemctl status  llm-proxy
+#   sudo systemctl restart llm-proxy
+#   journalctl -u llm-proxy -f          # live logs
+
+[Unit]
+Description=LLM Proxy Server
+Documentation=https://github.com/yourrepo/llm-proxy
+After=network.target ollama.service
+# If Ollama is also a systemd service, wait for it to start first.
+# Remove the ollama.service dependency if Ollama is managed differently.
+Wants=ollama.service
+
+[Service]
+Type=simple
+User=llmproxy
+Group=llmproxy
+WorkingDirectory=/opt/llm-proxy
+
+# Load environment variables from the .env file.
+# EnvironmentFile reads KEY=VALUE pairs — same format as .env.
+EnvironmentFile=/opt/llm-proxy/.env
+
+# Activate the virtualenv by calling its uvicorn directly.
+# This is simpler than `source venv/bin/activate && uvicorn ...`
+# because systemd does not run a shell — it exec()s the binary directly.
+ExecStart=/opt/llm-proxy/venv/bin/uvicorn app.main:app \
+    --host 127.0.0.1 \
+    --port 8000 \
+    --log-level warning \
+    --no-access-log
+
+# On failure, wait 5 seconds before restarting.
+# Prevents a crash-loop from hammering the CPU.
+Restart=on-failure
+RestartSec=5s
+
+# Give the process 30 seconds to finish in-flight requests on shutdown
+# before systemd sends SIGKILL.
+TimeoutStopSec=30
+
+# Security hardening — reduce the blast radius if the app is compromised.
+# These are systemd sandboxing directives:
+NoNewPrivileges=true          # process cannot gain extra privileges (e.g. via setuid)
+ProtectSystem=strict          # /usr, /boot, /etc are read-only
+ProtectHome=true              # /home, /root, /run/user are invisible
+ReadWritePaths=/opt/llm-proxy/data   # only this directory is writable
+PrivateTmp=true               # isolated /tmp, not shared with other services
+
+[Install]
+WantedBy=multi-user.target
